@@ -5,11 +5,18 @@
 // tbb
 #include <tbb/parallel_for.h>
 // package
-#include "classes.h"
+#include "config.h"
 // util
 #include "util/profiler.h"
 
 namespace {
+py::object load_from_segmentation_model(const std::string& name) {
+    std::filesystem::path path_to_source = std::filesystem::path{PROJECT_ROOT};
+    std::filesystem::path path_to_module = path_to_source.parent_path() / "python";
+    py::module_::import("sys").attr("path").attr("insert")(0, path_to_module.string());
+    return py::module_::import(("segmentation_model." + name).c_str());
+}
+
 void predict(std::span<uint8_t> prediction, const std::span<std::span<const float>> fields) {
     if(fields.empty()) return;
     tbb::parallel_for(tbb::blocked_range<std::size_t>(0, prediction.size()), [&prediction, &fields](const tbb::blocked_range<std::size_t>& range) {
@@ -36,7 +43,7 @@ SegmentationSystem::SegmentationSystem(const Config& config, util::Profiler* pro
 SegmentationSystem::Model::Model(const SegmentationSystem::Config& config, const std::filesystem::path& path_to_model, util::Profiler* profiler) :
     profiler_(profiler),
     config_(config),
-    module_(py::module_::import("segmentation_model.inference_helper")),
+    module_(load_from_segmentation_model("inference_helper")),
     helper_(module_.attr("InferenceHelper")(path_to_model.string())),
     infer_(helper_.attr("infer")) { /* STUB */ }
 
@@ -53,7 +60,7 @@ void SegmentationSystem::Model::infer(util::Cloud& cloud) {
     PROFILE(inference, profiler_) {
         py::object points = cloud.points_as_py_object();
         std::vector<std::span<const float>> fields;
-        fields.reserve(classes::COUNT);
+        fields.reserve(config::CLASS_COUNT);
         try {
             // perform inference
             py::list result;
@@ -114,12 +121,8 @@ std::ostream& operator<<(std::ostream& stream, const SegmentationSystem::Config&
         bool first = true;
         for(size_t i : ignore) {
             if(!first) oss << ", ";
-            first = false; 
-            if(i < classes::COUNT) {
-                oss << classes::HINT[i];
-            } else {
-                oss << i;
-            }
+            first = false;
+            oss << i;
         }
         oss << ']';
         return oss.str();
@@ -132,17 +135,9 @@ std::ostream& operator<<(std::ostream& stream, const SegmentationSystem::Config&
         for(const auto [i, w] : remap) {
             if(!first) oss << ", ";
             first = false; 
-            if(i < classes::COUNT) {
-                oss << classes::HINT[i];
-            } else {
-                oss << i;
-            }
+            oss << i;
             oss << ": ";
-            if(w < classes::COUNT) {
-                oss << classes::HINT[w];
-            } else {
-                oss << w;
-            }
+            oss << w;
         }
         oss << ']';
         return oss.str();

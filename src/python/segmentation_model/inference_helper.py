@@ -7,11 +7,8 @@ import cloud_bindings
 
 class InferenceHelper:
     def __init__(self, path_to_model):
-        self.model = PointTransformerV3Lightning.load_from_checkpoint(path_to_model)
-        self.model.to("cuda")
-        self.model.eval()
-        self.model.half()
-        self.model = torch.compile(self.model)
+        model = PointTransformerV3Lightning.load_from_checkpoint(path_to_model).to(device = "cuda", dtype = torch.float16).eval()
+        self.model = torch.compile(model, mode = "reduce-overhead")
 
     def infer(self, points):
         np_points = np.asarray(points, dtype = np.float16)
@@ -24,7 +21,7 @@ class InferenceHelper:
         np_points_batched[:, 1:] = np_points
         # construct dict
         batch = {"pos": torch.from_numpy(np_points_batched).to("cuda")}
-        with torch.no_grad():
+        with torch.inference_mode():
             conf = self.model.infer(batch)
         # note that the vector type should match the pybind side, otherwise might end up with copies 
         np_conf = conf.cpu().numpy().astype(np.float32)

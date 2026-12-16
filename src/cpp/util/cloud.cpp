@@ -5,8 +5,16 @@
 #include <set>
 #include <regex>
 #include <stdexcept>
+#include <random>
+// tbb
+#include <tbb/parallel_for.h>
+#include <tbb/parallel_sort.h>
+#include <tbb/concurrent_vector.h>
+#include <tbb/concurrent_unordered_map.h>
 // robin_map
 #include <tsl/robin_map.h>
+// package
+#include "config.h"
 
 using i1 = int8_t;
 using u1 = uint8_t;
@@ -258,6 +266,9 @@ template py::object Cloud::field_as_py_object<f4>(const std::string&) const;
 template py::object Cloud::field_as_py_object<f8>(const std::string&) const;
 #endif // GENERATE_CLOUD_PYBIND_MODULE
 
+// NOTE: new implementation generates a randomized index set to uniformly sample points (this should be cheap)
+#if 0
+// original implementation
 void Cloud::downsample(float voxel_size) {
     tsl::robin_map<Eigen::Vector3i, size_t> grid;
     grid.reserve(Cloud::size());
@@ -278,6 +289,87 @@ void Cloud::downsample(float voxel_size) {
     }
     Cloud::resize(i_write);
 }
+#elif 0
+// single thread, uniform sampling
+void Cloud::downsample(float voxel_size) {
+    const size_t n = Cloud::size();
+    tsl::robin_map<Eigen::Vector3i, size_t> grid;
+    grid.reserve(n);
+    std::vector<size_t> indices(n);
+    std::iota(indices.begin(), indices.end(), 0);
+    static thread_local std::mt19937 rng{config::SEED};
+    std::shuffle(indices.begin(), indices.end(), rng);
+    size_t i_write = 0;
+    for(const size_t i_read : indices) {
+        const Eigen::Vector3i voxel = point_to_voxel(points_[i_read], voxel_size);
+        if(!grid.contains(voxel)) {
+            grid.insert({voxel, i_write});
+            points_[i_write] = points_[i_read];
+            for(size_t i = 0; i < fields_.size(); ++i) {
+                std::visit([i_read, i_write](auto& vec) { vec[i_write] = vec[i_read]; }, fields_[i].data_);
+            }
+            ++i_write;
+        }
+    }
+    Cloud::resize(i_write);
+}
+#elif 1
+// current best
+void Cloud::downsample(float voxel_size) {
+    using Grid = tsl::robin_map<Eigen::Vector3i, size_t>;
+    const size_t n = Cloud::size();
+    if(n == 0) return;
+    // helper structs
+    struct Entry {
+        Eigen::Vector3i voxel;
+        size_t index;
+    };
+    struct Chunk {
+        Grid grid;
+        std::vector<Entry> entries;
+    };
+    static constexpr size_t GRAIN_SIZE = 4096;
+    static constexpr float CHUNK_SIZE_SCALAR = 0.15f;
+    tbb::concurrent_vector<Chunk> chunks;
+    // build grids
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, n, GRAIN_SIZE), [&](const oneapi::tbb::blocked_range<size_t>& range) {
+        const size_t size_est = static_cast<size_t>(static_cast<float>(range.size()) * CHUNK_SIZE_SCALAR);
+        Chunk chunk;
+        chunk.grid.reserve(size_est);
+        chunk.entries.reserve(size_est);
+        for(size_t read = range.begin(); read < range.end(); ++read) {
+            const auto voxel = point_to_voxel(points_[read], voxel_size);
+            if(chunk.grid.emplace(voxel, read).second) chunk.entries.push_back({voxel, read});
+        }
+        chunks.push_back(std::move(chunk));
+    });
+    // estimate voxel count
+    size_t count = 0;
+    for(const auto& chunk : chunks) count += chunk.grid.size();
+    Grid merged_grid;
+    merged_grid.reserve(count);
+    // release local grids
+    for(auto& chunk : chunks) Grid().swap(chunk.grid);
+    // merge
+    size_t i_write = 0;
+    for(const auto& chunk : chunks) {
+        for(const auto& entry : chunk.entries) {
+            if(merged_grid.emplace(entry.voxel, entry.index).second) {
+                if(i_write != entry.index) {
+                    points_[i_write] = std::move(points_[entry.index]);
+                    for(auto& field : fields_) {
+                        std::visit([&](auto& vec) {
+                            vec[i_write] = std::move(vec[entry.index]);
+                        }, field.data_);
+                    }
+                }
+                ++i_write;
+            }
+        }
+    }
+    Cloud::resize(i_write);
+}
+#endif
 
 void Cloud::filter_by_distance(const Eigen::Vector3f& origin, float minima, float maxima) {
     float minima_sq = minima * minima;

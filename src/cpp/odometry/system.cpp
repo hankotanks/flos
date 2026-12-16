@@ -12,7 +12,7 @@
 #include "odometry/adaptive_threshold.h"
 #include "odometry/projection.h"
 #include "odometry/time_system.h"
-#include "classes.h"
+#include "config.h"
 // util
 #include "util/cloud.h"
 #include "util/profiler.h"
@@ -21,11 +21,25 @@ OdometrySystem::OdometrySystem(const Config& config) : OdometrySystem(config, nu
 
 OdometrySystem::OdometrySystem(const Config& config, util::Profiler* profiler) : util::Profiler("OdometrySystem", profiler),
     config_(config),
-    map_(config_.max_distance, config_.voxel_size, config_.voxel_capacity),
+    map_(config_.max_distance, config_.voxel_size, config::VOXEL_CAPACITY),
     projection_(config_.max_distance, config_.max_distance_ground, config_.voxel_size, config_.projection.iou, 
-        std::sqrt(config_.voxel_size * config_.voxel_size / static_cast<float>(config_.voxel_capacity)),
-        [this](const Semantics& semantics) { return this->config_.projection.ground.count(semantics.prediction) > 0; },
-        [this](const Semantics& semantics) { return this->config_.projection.target.count(semantics.prediction) > 0; }),
+        std::sqrt(config_.voxel_size * config_.voxel_size / static_cast<float>(config::VOXEL_CAPACITY)),
+        [this](const Semantics& semantics) { 
+            float snd = std::numeric_limits<float>::lowest();
+            for(size_t i = 0; i < config::CLASS_COUNT; ++i) {
+                if(i == semantics.prediction) continue;
+                if(semantics.confidence[i] > snd) snd = semantics.confidence[i];
+            }
+            return this->config_.projection.ground.count(semantics.prediction) > 0 && semantics.confidence[semantics.prediction] >= 2.f * snd; 
+        },
+        [this](const Semantics& semantics) { 
+            float snd = std::numeric_limits<float>::lowest();
+            for(size_t i = 0; i < config::CLASS_COUNT; ++i) {
+                if(i == semantics.prediction) continue;
+                if(semantics.confidence[i] > snd) snd = semantics.confidence[i];
+            }
+            return this->config_.projection.target.count(semantics.prediction) > 0 && semantics.confidence[semantics.prediction] >= 2.f * snd; 
+        }),
     threshold_(config_.max_distance, config_.voxel_size * 1.5f, config_.threshold.motion) {
     size_t max_threads = config_.max_threads > 0 ? \
         config_.max_threads : tbb::this_task_arena::max_concurrency();
@@ -62,7 +76,7 @@ const Sophus::SE3f& OdometrySystem::register_to_map(util::Cloud& points, TimeSys
             if(config_.projection.enable) {
                 PROFILE(refinement, &align) {
                     // after OdometrySystem::refine, points have been transformed by T_hyp
-                    if(frame_ > config_.voxel_capacity) correction = OdometrySystem::refine(points_kp_wrapper, initial_guess, correspondence_distance);
+                    if(frame_ > config::VOXEL_CAPACITY) correction = OdometrySystem::refine(points_kp_wrapper, initial_guess, correspondence_distance);
                 }
             }
             // deskewing
@@ -82,7 +96,7 @@ const Sophus::SE3f& OdometrySystem::register_to_map(util::Cloud& points, TimeSys
             // maintain ground plane and previous frame's projection
             if(config_.projection.enable) {
                 PROFILE(refinement_update, &align) {
-                    if(frame_ > config_.voxel_capacity) {
+                    if(frame_ > config::VOXEL_CAPACITY) {
                         projection_.fit(map_, last_pose_, T_icp);
                     }
                 }
@@ -171,7 +185,7 @@ Sophus::SE3f OdometrySystem::refine(SemanticCloud& points, const Sophus::SE3f& i
         CorrespondenceSet correspondences_refined = OdometrySystem::correspond(points, correspondence_distance);
         const auto [dx_refined, chi_refined] = OdometrySystem::solve(correspondences_refined);
         // we are essentially sacrificing 2 icp iterations under the assumption that the refinement will reduce the total ICP count by more than 2
-        if(chi_refined > chi_initial) {
+        if(chi_refined > chi_initial + config_.convergence_criterion) {
             points.transform(T_bev.inverse());
             return {};
         } else {
@@ -222,11 +236,7 @@ std::ostream& operator<<(std::ostream& stream, const OdometrySystem::Config& con
         for(const auto i : classes) {
             if(!first) oss << ", ";
             first = false; 
-            if(i < classes::COUNT) {
-                oss << classes::HINT[i];
-            } else {
-                oss << i;
-            }
+            oss << i;
         }
         oss << ']';
         return oss.str();
@@ -236,7 +246,6 @@ std::ostream& operator<<(std::ostream& stream, const OdometrySystem::Config& con
         "\tmax_distance: " << config.max_distance << "," << std::endl <<
         "\tmax_distance_ground: " << config.max_distance_ground << "," << std::endl <<
         "\tvoxel_size: " << config.voxel_size << "," << std::endl <<
-        "\tvoxel_capacity: " << config.voxel_capacity << "," << std::endl <<
         "\tthreshold_motion: " << config.threshold.motion << "," << std::endl <<
         "\tdeskew: " << config.deskew << "," << std::endl << 
         "\tdouble_downsample: " << config.double_downsample << "," << std::endl <<

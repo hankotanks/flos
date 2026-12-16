@@ -1,11 +1,16 @@
 import pathlib
 import typing
 import argparse
+import sys
 
 import torch
 import torchvision.transforms as transforms
 
 import lightning.pytorch as lightning
+
+TRAIN_ROOT = pathlib.Path(__file__).resolve(strict = True).parent
+MODEL_ROOT = (TRAIN_ROOT.parent / 'models').resolve(strict = True)
+sys.path.append(str(TRAIN_ROOT.parent))
 
 import segmentation_model_training.utils as utils
 import segmentation_model_training.utils.config
@@ -25,6 +30,8 @@ def train(config_model: typing.Dict, config_trainer: typing.Dict, config_data: t
     # data prep
     transform_pre = transforms.Compose([utils.transforms.CenterGlobal(verbose = verbose)])
     transform_batch = transforms.Compose([
+        utils.transforms.RandomRotate((-30, 30), axis = 0, verbose = verbose),
+        utils.transforms.RandomRotate((-30, 30), axis = 1, verbose = verbose),
         utils.transforms.RandomRotate(180, axis = 2, verbose = verbose),
         utils.transforms.RandomUniformScale((0.8, 1.2), verbose = verbose),
     ])
