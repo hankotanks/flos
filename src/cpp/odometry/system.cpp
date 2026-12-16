@@ -185,7 +185,7 @@ Sophus::SE3f OdometrySystem::refine(SemanticCloud& points, const Sophus::SE3f& i
         CorrespondenceSet correspondences_refined = OdometrySystem::correspond(points, correspondence_distance);
         const auto [dx_refined, chi_refined] = OdometrySystem::solve(correspondences_refined);
         // we are essentially sacrificing 2 icp iterations under the assumption that the refinement will reduce the total ICP count by more than 2
-        if(chi_refined > chi_initial + config_.convergence_criterion * 2.f) {
+        if(chi_refined > chi_initial + config_.convergence_criterion) {
             points.transform(T_bev.inverse());
             return {};
         } else {
